@@ -220,6 +220,29 @@ def _send_quote_webhook(payload: dict) -> None:
 
 def _send_quote_ready_email(payload: dict) -> None:
     quote_request = _quote_context(payload)
+    if payload.get("audience") == "staff":
+        if not settings.QUOTE_NOTIFICATION_EMAIL:
+            return
+        admin_url = _admin_quote_url(quote_request)
+        details = (
+            f"Invoice: {quote_request.invoice_number}\n"
+            f"Quote: {quote_request.quote_number}\n"
+            f"Company: {quote_request.requester_company_name or '-'}\n"
+            f"Contact: {quote_request.requester_contact_person}\n"
+            f"Email: {quote_request.requester_email}\n"
+            f"Phone: {quote_request.requester_phone or '-'}\n\n"
+            f"{_quote_items_text(quote_request)}\n"
+            f"Shipping: {quote_request.quoted_shipping}\n"
+            f"Total: {quote_request.quoted_total}"
+        )
+        send_application_email(
+            subject=f"Invoice issued: {quote_request.invoice_number}",
+            text_body=f"{details}\n\nReview quote: {admin_url}",
+            html_body=f'<pre>{escape(details)}</pre><a href="{escape(admin_url)}">Review quote</a>',
+            recipients=[settings.QUOTE_NOTIFICATION_EMAIL],
+            attachments=_invoice_attachments(quote_request),
+        )
+        return
     quote_url = _customer_quote_url(quote_request)
     access_label = "Connect your quote securely" if not quote_request.user_id else "Download and pay invoice"
     priced_items = "\n".join(
@@ -249,24 +272,23 @@ def _send_quote_ready_email(payload: dict) -> None:
         f'<p><a href="{escape(quote_url, quote=True)}">{escape(access_label)}</a></p>'
         f"<p>{escape(settings.SITE_NAME)}</p>"
     )
-    attachments = []
-    if quote_request.invoice_pdf:
-        with quote_request.invoice_pdf.open("rb") as invoice_file:
-            attachments.append((
-                f"{quote_request.invoice_number}.pdf",
-                invoice_file.read(),
-                "application/pdf",
-            ))
     send_application_email(
         subject=f"Invoice ready: {quote_request.invoice_number}",
         text_body=text_body,
         html_body=html_body,
         recipients=[quote_request.requester_email],
-        attachments=attachments,
+        attachments=_invoice_attachments(quote_request),
     )
     from quotes.services import QuoteService
 
     QuoteService.mark_invoice_awaiting_payment(quote_id=quote_request.pk)
+
+
+def _invoice_attachments(quote_request):
+    if not quote_request.invoice_pdf:
+        return []
+    with quote_request.invoice_pdf.open("rb") as invoice_file:
+        return [(f"{quote_request.invoice_number}.pdf", invoice_file.read(), "application/pdf")]
 
 
 def _send_quote_message_email(payload: dict) -> None:
@@ -497,6 +519,8 @@ def publish_license_expiry(*, license_id: int, remaining_days: int) -> None:
 
 def publish_quote_ready(quote_id: int) -> None:
     _dispatch(NotificationJob.Kind.QUOTE_READY_EMAIL, {"quote_id": quote_id})
+    if settings.QUOTE_NOTIFICATION_EMAIL:
+        _dispatch(NotificationJob.Kind.QUOTE_READY_EMAIL, {"quote_id": quote_id, "audience": "staff"})
 
 
 def publish_quote_message(message_id: int) -> None:

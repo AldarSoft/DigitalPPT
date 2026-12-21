@@ -515,6 +515,7 @@ class ActiveApiPermissionTests(APITestCase):
         self.assertNotIn("order_number", event_data)
         self.assertEqual(event_data["items"][0]["sku"], self.product.sku)
 
+    @override_settings(QUOTE_NOTIFICATION_EMAIL="sales@example.com", NOTIFICATIONS_ASYNC=False)
     def test_quote_creates_one_order_only_after_agreement_and_invoice(self):
         created = self.client.post("/api/v1/quotes/", self.quote_payload(), format="json")
         quote_url = f"/api/v1/quotes/{created.data['quote_number']}/"
@@ -582,8 +583,20 @@ class ActiveApiPermissionTests(APITestCase):
             )
             with quote.invoice_pdf.open("rb") as invoice_file:
                 self.assertEqual(invoice_file.read(4), b"%PDF")
-            self.assertEqual(len(mail.outbox), 1)
-            self.assertEqual(mail.outbox[0].attachments[0][2], "application/pdf")
+            def check_invoice_emails():
+                self.assertEqual(len(mail.outbox), 2)
+                customer, staff = mail.outbox
+                self.assertEqual(customer.to, [quote.requester_email])
+                self.assertEqual(staff.to, ["sales@example.com"])
+                self.assertNotIn("/admin/", customer.body)
+                self.assertIn(f"/admin/quotes?quote={quote.quote_number}", staff.body)
+                self.assertIn(quote.requester_email, staff.body)
+                self.assertEqual(customer.attachments[0][2], "application/pdf")
+                self.assertEqual(customer.attachments, staff.attachments)
+                with quote.invoice_pdf.open("rb") as pdf:
+                    self.assertEqual(customer.attachments[0][1], pdf.read())
+
+            check_invoice_emails()
 
             admin_download = self.client.get(invoice_download_url)
             self.assertEqual(admin_download.status_code, status.HTTP_200_OK)
@@ -623,9 +636,12 @@ class ActiveApiPermissionTests(APITestCase):
             }
             self.client.force_authenticate(self.admin)
             with self.captureOnCommitCallbacks(execute=True):
+                mail.outbox.clear()
                 revised = self.client.post(
                     f"{quote_url}invoice/", revised_payload, format="json"
                 )
+            quote.refresh_from_db()
+            check_invoice_emails()
             self.assertEqual(revised.status_code, status.HTTP_200_OK)
             self.assertEqual(revised.data["quoted_total"], Decimal("875.00"))
             self.assertEqual(revised.data["order_number"], order_number)
