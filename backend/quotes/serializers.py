@@ -80,7 +80,7 @@ class QuoteRequestSerializer(serializers.ModelSerializer):
             "requester_company_name", "requester_contact_person", "requester_email",
             "requester_phone", "notes", "admin_message", "quoted_subtotal",
             "quoted_shipping", "quoted_total", "quoted_at", "invoice_number",
-            "invoice_pdf_url", "invoiced_at", "payment_rejection_reason",
+            "invoice_pdf_url", "invoiced_at", "invoice_expires_at", "payment_rejection_reason",
             "messages", "items", "coverage_targets", "created_at", "updated_at",
         )
 
@@ -146,6 +146,8 @@ class QuoteRequestCreateItemSerializer(serializers.ModelSerializer):
 
 
 class QuoteRequestCreateSerializer(serializers.ModelSerializer):
+    request_invoice = serializers.BooleanField(default=False, write_only=True)
+    submission_key = serializers.UUIDField(required=False, write_only=True)
     items = QuoteRequestCreateItemSerializer(many=True)
     requester_phone = serializers.CharField(validators=[validate_phone])
 
@@ -153,7 +155,7 @@ class QuoteRequestCreateSerializer(serializers.ModelSerializer):
         model = QuoteRequest
         fields = (
             "requester_company_name", "requester_contact_person", "requester_email",
-            "requester_phone", "notes", "items",
+            "requester_phone", "notes", "items", "request_invoice", "submission_key",
         )
 
     def validate_items(self, value):

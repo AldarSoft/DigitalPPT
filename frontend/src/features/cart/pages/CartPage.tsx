@@ -37,7 +37,7 @@ export function CartPage() {
       : !organizationReady
       ? 'Create an organization before purchasing licenses or licensed products.'
       : canContinue
-      ? 'Requested quantity exceeds available stock. Request a quote instead.'
+      ? 'Quantity exceeds stock. Continue below for backorder or quote options.'
       : undefined;
     const paymentsEnabled = paymentStatus.data?.storefront_enabled === true;
     return (<main className={tw("cart-page")}>
@@ -119,11 +119,11 @@ export function CartPage() {
               <LockKeyhole size={17}/>Online payment coming soon
             </button>}
             {canContinue ? <Link className={tw("payment-order-button")} to="/checkout">
-              <FileText size={17}/>Request a quote
+              <FileText size={17}/>Request invoice or quote
             </Link> : <button className={tw("payment-coming-soon-button")} type="button" disabled aria-disabled="true">
-              <FileText size={17}/>Request a quote
+              <FileText size={17}/>Request invoice or quote
             </button>}
-            <p><FileText size={16}/>Quote requests are reviewed and priced separately</p>
+            <p><FileText size={16}/>Custom pricing and unavailable items may require review.</p>
           </aside>
         </div>
       </section>

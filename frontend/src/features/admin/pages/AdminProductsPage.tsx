@@ -182,6 +182,7 @@ type ProductForm = {
     bulk_minimum_quantity: string;
     bulk_unit_price: string;
     inventory_quantity: number;
+    allow_backorders: boolean;
     licensing_role: Product['licensing_role'];
     required_license_product_id: number | null;
     license_billing_model: 'capacity' | 'per_radio';
@@ -257,6 +258,7 @@ function ProductEditor({ product, categories, licenseProducts, onClose }: {
             bulk_minimum_quantity: product.bulk_minimum_quantity?.toString() ?? '',
             bulk_unit_price: product.bulk_unit_price ?? '',
             inventory_quantity: product.on_hand_inventory_quantity ?? product.inventory_quantity,
+            allow_backorders: product.allow_backorders ?? false,
             licensing_role: product.licensing_role,
             required_license_product_id: product.required_license_product?.id ?? null,
             license_billing_model: product.license_billing_model ?? 'capacity',
@@ -272,6 +274,7 @@ function ProductEditor({ product, categories, licenseProducts, onClose }: {
             is_active: true,
             is_featured: false,
             inventory_quantity: 0,
+            allow_backorders: false,
             licensing_role: 'standard',
             required_license_product_id: null,
             license_billing_model: 'per_radio',
@@ -434,6 +437,7 @@ function ProductEditor({ product, categories, licenseProducts, onClose }: {
           <div className={tw("editor-row")}><label>{licensingRole === 'license_product' && licenseBillingModel === 'per_radio' ? 'Annual price per radio' : 'Price'}<input type="number" min="0" step="0.01" required {...register('price')}/>{licensingRole === 'license_product' && licenseBillingModel === 'per_radio' ? <small className="font-normal text-muted">One unit is charged for every radio in the order.</small> : null}</label>{licensingRole === 'license_product' && licenseBillingModel === 'per_radio' ? null : <label>Sale price<input type="number" min="0" step="0.01" {...register('sale_price')}/></label>}</div>
           {licensingRole === 'license_product' && licenseBillingModel === 'per_radio' ? null : <div className={tw("editor-row")}><label>Bulk from quantity<input type="number" min="2" step="1" {...register('bulk_minimum_quantity')}/></label><label>Bulk unit price<input type="number" min="0.01" step="0.01" {...register('bulk_unit_price')}/></label></div>}
           <div className={tw("editor-row")}><label>Cost price<input type="number" min="0" step="0.01" {...register('cost_price')}/></label><label>Stock quantity<input type="number" min="0" {...register('inventory_quantity', { valueAsNumber: true })}/></label></div>
+          <label className={tw("editor-check")}><input type="checkbox" {...register('allow_backorders')}/>Allow backorders on automatic invoices</label>
           <label>Short description<input {...register('short_description')}/></label>
           <label>Description<textarea rows={4} {...register('description')}/></label>
           <fieldset className={tw("product-specification-editor")}>

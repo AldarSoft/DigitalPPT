@@ -135,7 +135,8 @@ function ClientQuoteDetails({ initialQuote, paymentsEnabled, bankTransferEnabled
   })
   const invoiceSent = Boolean(quote.invoiced_at && quote.quoted_total)
   const canDiscussQuote = ['reviewing', 'quote_approved', 'invoice_sent', 'awaiting_payment', 'payment_rejected'].includes(quote.status)
-  const invoiceAwaitingPayment = ['invoice_sent', 'awaiting_payment', 'payment_rejected'].includes(quote.status)
+  const deadline = quote.invoice_expires_at ? new Date(quote.invoice_expires_at) : null
+  const invoiceAwaitingPayment = (!deadline || deadline.getTime() > Date.now()) && ['invoice_sent', 'awaiting_payment', 'payment_rejected'].includes(quote.status)
   return (<>
     <div className={tw('record-summary')}>
       <div><span>Status</span><strong className={tw(`status status-${quoteStatusKey(quote.status, quote.order_status)}`)}>{quoteStatusLabel(quote.status, quote.order_status)}</strong></div>
@@ -144,6 +145,7 @@ function ClientQuoteDetails({ initialQuote, paymentsEnabled, bankTransferEnabled
     </div>
     <section className={tw('record-section')}>
       <h3>{invoiceSent ? 'Invoiced items' : 'Requested items'}</h3>
+      {deadline && <p>Payment deadline: {deadline.toLocaleString()}</p>}
       <div className={tw('record-items')}>{quote.items.map((item) => (
         <div key={item.id}><div className={tw('record-item-main')}><ProductThumbnail imageUrl={item.image_url} name={item.product_name} /><span><strong>{item.product_name}</strong><small>{item.sku || 'Product'} · Qty {item.quantity}{invoiceSent && item.quoted_unit_price ? ` at $${Number(item.quoted_unit_price).toFixed(2)}` : ''}</small></span></div><strong>{invoiceSent && item.quoted_line_total ? `$${Number(item.quoted_line_total).toFixed(2)}` : `Qty ${item.quantity}`}</strong></div>
       ))}</div>

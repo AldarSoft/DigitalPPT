@@ -83,6 +83,7 @@ export interface Product {
   bulk_unit_price: string | null
   current_price: string
   inventory_quantity: number
+  allow_backorders?: boolean
   on_hand_inventory_quantity?: number
   reserved_inventory_quantity?: number
   backordered_inventory_quantity?: number
@@ -360,6 +361,7 @@ export interface QuoteRequest {
   invoice_number: string | null
   invoice_pdf_url: string
   invoiced_at: string | null
+  invoice_expires_at?: string | null
   payment_rejection_reason: string
   messages: QuoteMessage[]
   items: QuoteRequestItem[]
