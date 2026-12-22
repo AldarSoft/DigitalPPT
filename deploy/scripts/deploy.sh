@@ -62,6 +62,6 @@ mkdir -p backend/logs backend/media backend/staticfiles
 
 sudo systemctl daemon-reload
 sudo systemctl restart digitalptt-web digitalptt-worker
-sudo systemctl enable --now license-reconciliation.timer
+sudo systemctl enable --now license-reconciliation.timer payment-reconciliation.timer
 
 printf 'Deployed revision %s\n' "$(git rev-parse HEAD)"
