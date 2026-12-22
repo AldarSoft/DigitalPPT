@@ -35,6 +35,11 @@ export function CheckoutPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [completedQuote, setCompletedQuote] = useState<QuoteRequest | null>(null)
+  const [manual, setManual] = useState(false)
+  const shortages = cart.items.filter(({ product, quantity }) =>
+    product.is_stock_tracked !== false && quantity > product.inventory_quantity)
+  const needsReview = shortages.some(({ product }) => !product.allow_backorders)
+  const requestInvoice = !manual && !needsReview
   const { register, handleSubmit, reset, setError, formState: { errors, isDirty } } = useForm<QuoteForm>({
     defaultValues: quoteDefaults(auth.user),
   })
@@ -43,19 +48,30 @@ export function CheckoutPage() {
       reset(quoteDefaults(auth.user))
   }, [auth.ready, auth.user, isDirty, reset])
   const quote = useMutation({
-    mutationFn: (values: QuoteForm) => api.createQuote({
-      ...values,
-      items: cart.items.map((item) => ({
-        product: item.product.id,
-        quantity: item.quantity,
-        specifications: {},
-      })),
-    }),
+    mutationFn: async (values: QuoteForm) => {
+      const payload = {
+        ...values,
+        request_invoice: requestInvoice,
+        items: cart.items.map((item) => ({
+          product: item.product.id,
+          quantity: item.quantity,
+          specifications: {},
+        })),
+      }
+      const bytes = new TextEncoder().encode(JSON.stringify([auth.user?.id, payload]))
+      const digest = await crypto.subtle.digest('SHA-256', bytes)
+      const storageKey = 'quote-retry:' + Array.from(new Uint8Array(digest)).join('.')
+      const key = sessionStorage.getItem(storageKey) || crypto.randomUUID()
+      sessionStorage.setItem(storageKey, key)
+      const result = await api.createQuote({ ...payload, submission_key: key })
+      sessionStorage.removeItem(storageKey)
+      return result
+    },
     onSuccess(value) {
       setCompletedQuote(value)
       cart.clear()
       queryClient.invalidateQueries({ queryKey: ['quotes', 'mine'] })
-      toast.success(`Quote request ${value.quote_number} submitted`)
+      toast.success(value.invoice_number ? `Invoice ${value.invoice_number} issued` : `Quote request ${value.quote_number} submitted`)
     },
     onError(error) {
       toast.error(error instanceof ApiError ? error.message : 'Could not submit the quote request')
@@ -70,9 +86,10 @@ export function CheckoutPage() {
     return (
       <main className={tw('checkout-complete shell')}>
         <span><Check size={36} /></span>
-        <p className={tw('eyebrow')}>QUOTE REQUEST RECEIVED</p>
-        <h1>Thank you. Our team will review your request.</h1>
-        <p>Quote request <strong>{completedQuote.quote_number}</strong> was created with {completedQuote.items.length} {completedQuote.items.length === 1 ? 'item' : 'items'}. A specialist will confirm pricing, availability and delivery.</p>
+        <p className={tw('eyebrow')}>{completedQuote.quote_number}</p>
+        <h1>{completedQuote.invoice_number ? `Invoice ${completedQuote.invoice_number} is ready` : 'Our team will review your request.'}</h1>
+        <p>{completedQuote.invoice_number ? 'Check your email for the PDF invoice and payment instructions.' : 'A specialist will confirm pricing, availability and delivery.'}</p>
+        {completedQuote.invoice_number && completedQuote.admin_message && <p>{completedQuote.admin_message}</p>}
         {!auth.user ? <p>We also sent a secure quote link to your email. Create an account with that same email, then open the email link to connect and track your quote.</p> : null}
         <div>
           <Link className={tw('primary-action')} to={auth.user ? '/account' : '/register'}>{auth.user ? 'View quote requests' : 'Create account'} <ArrowRight size={17} /></Link>
@@ -96,7 +113,7 @@ export function CheckoutPage() {
     <main className={tw('checkout-page')}>
       <section className={tw('page-title')}>
         <div className={tw('shell checkout-title')}>
-          <div><p className={tw('eyebrow')}>CART&nbsp;&nbsp;/&nbsp;&nbsp;QUOTE REQUEST</p><h1>Request a quote</h1></div>
+          <div><p className={tw('eyebrow')}>CART</p><h1>{requestInvoice ? 'Request an invoice' : 'Request a quote'}</h1></div>
           <ol><li className={tw('active')}><span>1</span>Contact</li><li><span>2</span>Review</li><li><span>3</span>Submitted</li></ol>
         </div>
       </section>
@@ -115,11 +132,16 @@ export function CheckoutPage() {
             </fieldset>
             <div className={tw('payment-excluded')}>
               <Clock3 size={22} />
-              <div><strong>Quote request only</strong><p>Your request goes to our team for custom pricing. Direct purchases and payments use the separate cart payment option.</p></div>
+              <div>
+                {needsReview ? <p>Our team needs to confirm stock before issuing an invoice.</p> :
+                  <label><input type="checkbox" checked={manual} onChange={e => setManual(e.target.checked)} /> Request custom pricing instead</label>}
+                {requestInvoice && shortages.map(({product, quantity}) =>
+                  <p key={product.id}>{product.name}: {quantity - product.inventory_quantity} on backorder. Delivery date to be confirmed.</p>)}
+              </div>
             </div>
           </div>
           <aside className={tw('checkout-summary')}>
-            <h2>Your quote request</h2>
+            <h2>Request summary</h2>
             {cart.items.map(({ product, quantity, is_automatic }) => (
               <div className={tw('checkout-line')} key={`${product.id}-${is_automatic ? 'automatic' : 'manual'}`}>
                 <span>{product.name} x {quantity}{is_automatic ? <small className={tw('automatic-license-label')}><LockKeyhole size={13}/>Automatically added - {product.license_billing_model === 'per_radio' ? 'Annual radio coverage' : 'Required license'}</small> : null}</span>
@@ -128,11 +150,10 @@ export function CheckoutPage() {
             ))}
             <dl>
               <div><dt>Estimated subtotal</dt><dd>${cart.subtotal.toFixed(2)}</dd></div>
-              <div><dt>Shipping</dt><dd>To be confirmed</dd></div>
-              <div><dt>Final price</dt><dd>Provided by specialist</dd></div>
+              <div><dt>Shipping and total</dt><dd>{requestInvoice ? 'Shown on invoice' : 'To be confirmed'}</dd></div>
             </dl>
             <button className={tw('primary-action')} type="submit" disabled={quote.isPending}>
-              <FileText size={18} />{quote.isPending ? 'Submitting request...' : 'Submit quote request'}
+              <FileText size={18} />{quote.isPending ? 'Submitting request...' : requestInvoice ? 'Request invoice' : 'Submit quote request'}
             </button>
             <p><ShieldCheck size={16} />No payment will be collected</p>
           </aside>

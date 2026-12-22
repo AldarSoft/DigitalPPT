@@ -91,6 +91,8 @@ class Product(ActiveModel):
     bulk_minimum_quantity = models.PositiveIntegerField(null=True, blank=True)
     bulk_unit_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     inventory_quantity = models.PositiveIntegerField(default=0)
+    allow_backorders = models.BooleanField(default=False)
+    allow_backorders = models.BooleanField(default=False)
     licensing_role = models.CharField(
         max_length=24,
         choices=LicensingRole.choices,

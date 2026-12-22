@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+from datetime import timedelta
 from decimal import Decimal
 
 from django.core.files.base import ContentFile
@@ -39,11 +42,30 @@ class QuoteService:
     @staticmethod
     @transaction.atomic
     def create_quote_request(*, validated_data, user=None):
+        request_invoice = validated_data.pop("request_invoice", False)
         items_data = validated_data.pop("items")
         authenticated_user = (
             user if user and user.is_authenticated and not user.is_staff else None
         )
-        quote_request = QuoteRequest.objects.create(user=authenticated_user, **validated_data)
+        key = validated_data.pop("submission_key", None)
+        if key:
+            payload = {
+                "user": getattr(authenticated_user, "pk", None),
+                "invoice": request_invoice,
+                "fields": validated_data,
+                "items": [{**i, "product": i["product"].pk} for i in items_data],
+            }
+            digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+            quote_request, created = QuoteRequest.objects.get_or_create(
+                submission_key=key,
+                defaults={**validated_data, "user": authenticated_user, "submission_hash": digest},
+            )
+            if not created:
+                if quote_request.submission_hash != digest or quote_request.user_id != getattr(authenticated_user, "pk", None):
+                    raise ValidationError({"submission_key": "This request key is already in use."})
+                return quote_request
+        else:
+            quote_request = QuoteRequest.objects.create(user=authenticated_user, **validated_data)
 
         QuoteRequestItem.objects.bulk_create(
             [
@@ -58,6 +80,11 @@ class QuoteService:
                 for item in items_data
             ]
         )
+
+        if request_invoice:
+            invoice = QuoteService._try_auto_invoice(quote_request)
+            if invoice is not None:
+                return invoice
 
         from core.notifications import publish_quote_created
 
@@ -136,6 +163,69 @@ class QuoteService:
             publish_quote_status_changed(quote_id, old, new)
         )
         return quote_request
+
+    @staticmethod
+    def release_unpaid_holds(*, now=None):
+        from orders.models import InventoryReservation, Order
+        from orders.services import InventoryReservationService
+        from payments.models import PaymentAttempt
+
+        cutoff = (now or timezone.now()) - QuoteRequest.STOCK_HOLD
+        due = QuoteRequest.objects.filter(
+            invoice_expires_at__isnull=False, invoiced_at__lte=cutoff,
+            status__in=[QuoteRequest.Status.INVOICE_SENT, QuoteRequest.Status.AWAITING_PAYMENT,
+                        QuoteRequest.Status.PAYMENT_REJECTED],
+        )
+        candidates = due.filter(
+            orders__status=Order.Status.PENDING,
+            orders__items__inventory_reservation__status=InventoryReservation.Status.RESERVED,
+        ).order_by().values_list("pk", flat=True).distinct()
+        released = 0
+        for pk in list(candidates):
+            with transaction.atomic():
+                quote = due.select_for_update().filter(pk=pk).first()
+                if not quote:
+                    continue
+                order = Order.objects.select_for_update().filter(
+                    quote_request=quote, status=Order.Status.PENDING, stock_deducted=False,
+                ).first()
+                if not order or PaymentAttempt.objects.filter(
+                    order=order, status=PaymentAttempt.Status.SUCCEEDED,
+                ).exists():
+                    continue
+                released += InventoryReservationService.release_for_order(
+                    order=order, reason="Unpaid invoice stock hold expired after 72 hours.",
+                )
+        return released
+
+    @staticmethod
+    def expire_unpaid_invoices(*, now=None):
+        from orders.models import Order
+        from orders.services import OrderService
+        from payments.models import PaymentAttempt
+
+        now = now or timezone.now()
+        due = QuoteRequest.objects.filter(
+            invoice_expires_at__lte=now,
+            status__in=[QuoteRequest.Status.INVOICE_SENT, QuoteRequest.Status.AWAITING_PAYMENT,
+                        QuoteRequest.Status.PAYMENT_REJECTED],
+        )
+        count = 0
+        for pk in list(due.values_list("pk", flat=True)):
+            with transaction.atomic():
+                quote = due.select_for_update().filter(pk=pk).first()
+                if not quote:
+                    continue
+                order = Order.objects.select_for_update().filter(quote_request=quote).first()
+                if not order or order.status not in (Order.Status.PENDING, Order.Status.CANCELLED):
+                    continue
+                if PaymentAttempt.objects.filter(order=order, status=PaymentAttempt.Status.SUCCEEDED).exists():
+                    continue
+                if order.status == Order.Status.PENDING:
+                    OrderService.update_status(order=order, new_status=Order.Status.CANCELLED)
+                QuoteService._set_status(quote_request=quote, new_status=QuoteRequest.Status.CANCELLED)
+                count += 1
+        return count
 
     @staticmethod
     @transaction.atomic
@@ -267,6 +357,60 @@ class QuoteService:
         return QuoteService._queryset().get(pk=locked.pk)
 
     @staticmethod
+    def _try_auto_invoice(quote_request):
+        from core.models import SiteSetting
+        from orders.services import InventoryReservationService
+        from products.models import Product
+
+        settings = SiteSetting.get_solo()
+        items = list(quote_request.items.all())
+        ids = {item.product_id for item in items}
+        # Split lines and custom specifications need a human pricing decision.
+        if not items or len(ids) != len(items) or settings.tax_rate or any(i.specifications for i in items):
+            return None
+        products = {
+            p.pk: p for p in Product.objects.public().filter(pk__in=ids)
+            .order_by("pk").select_for_update(of=("self",))
+        }
+        reserved = InventoryReservationService.reserved_quantities(product_ids=ids)
+        prices = []
+        shortages = []
+        subtotal = Decimal("0")
+        for item in items:
+            product = products.get(item.product_id)
+            if not product or item.quantity < 1:
+                return None
+            price = product.price_for_quantity(item.quantity)
+            if not price or price <= 0:
+                return None
+            available = InventoryReservationService.available_quantity(
+                product=product, reserved_quantity=reserved.get(product.pk, 0)
+            )
+            if product.is_stock_tracked and available < item.quantity:
+                if not product.allow_backorders:
+                    return None
+                shortages.append(f"{product.sku}: {item.quantity - available}")
+            prices.append({"id": item.pk, "quoted_unit_price": price})
+            subtotal += price * item.quantity
+
+        shipping = settings.flat_shipping_rate
+        if not any(p.is_stock_tracked for p in products.values()) or (
+            settings.free_shipping_minimum > 0 and subtotal >= settings.free_shipping_minimum
+        ):
+            shipping = Decimal("0")
+        if shipping < 0 or subtotal + shipping >= Decimal("10000000000"):
+            return None
+        terms = ""
+        if shortages:
+            terms = "Backordered units: " + ", ".join(shortages) + ". Delivery dates to be confirmed."
+        quote_request.status = QuoteRequest.Status.QUOTE_APPROVED
+        quote_request.save(update_fields=["status", "updated_at"])
+        return QuoteService.issue_invoice(
+            quote_request=quote_request, user=quote_request.user, item_prices=prices,
+            shipping=shipping, admin_message=terms,
+        )
+
+    @staticmethod
     @transaction.atomic
     def issue_invoice(*, quote_request, user, item_prices, shipping, admin_message):
         locked = (
@@ -290,6 +434,8 @@ class QuoteService:
 
         now = timezone.now()
         previous_status = locked.status
+        if locked.invoice_overdue(now):
+            raise ValidationError({"status": "Invoice expired. Create a new request."})
         existing_order = locked.orders.select_for_update().order_by("created_at", "id").first()
         if existing_order:
             if existing_order.status != Order.Status.PENDING or existing_order.stock_deducted:
@@ -320,10 +466,11 @@ class QuoteService:
         )
         locked.invoice_number = locked.invoice_number or f"INV-{now.year}-{locked.pk:06d}"
         locked.invoiced_at = now
+        locked.invoice_expires_at = now + timedelta(days=30)
         locked.status = QuoteRequest.Status.INVOICE_SENT
         locked.payment_rejection_reason = ""
         locked.save(update_fields=[
-            "invoice_number", "invoiced_at", "status", "payment_rejection_reason",
+            "invoice_number", "invoiced_at", "invoice_expires_at", "status", "payment_rejection_reason",
             "updated_at",
         ])
         pdf = build_invoice_pdf(
@@ -337,11 +484,14 @@ class QuoteService:
             ContentFile(pdf),
             save=True,
         )
-        QuoteService._create_or_update_order_from_quote(
+        order = QuoteService._create_or_update_order_from_quote(
             quote_request=locked,
             user=user,
             existing_order=existing_order,
         )
+        from orders.services import InventoryReservationService
+
+        InventoryReservationService.reserve_for_order(order=order)
 
         from core.notifications import publish_quote_ready
 
@@ -378,19 +528,16 @@ class QuoteService:
         )
 
         if existing_order:
-            existing_order.items.all().delete()
-            OrderItem.objects.bulk_create([
-                OrderItem(
-                    order=existing_order,
-                    product=item.product,
-                    product_name=item.product_name,
-                    sku=item.sku,
-                    quantity=item.quantity,
-                    unit_price=item.quoted_unit_price,
-                    line_total=item.quoted_line_total,
-                )
-                for item in items
-            ])
+            # Keep the line identities and their existing inventory reservations.
+            lines = list(existing_order.items.select_for_update().order_by("pk"))
+            if len(lines) != len(items):
+                raise ValidationError({"items": "Order lines no longer match this invoice."})
+            for line, item in zip(lines, sorted(items, key=lambda i: i.pk)):
+                if (line.product_id, line.quantity) != (item.product_id, item.quantity):
+                    raise ValidationError({"items": "Order lines no longer match this invoice."})
+                line.unit_price = item.quoted_unit_price
+                line.line_total = item.quoted_line_total
+            OrderItem.objects.bulk_update(lines, ["unit_price", "line_total"])
             existing_order.subtotal = quote_request.quoted_subtotal
             existing_order.shipping_fee = quote_request.quoted_shipping
             existing_order.tax_amount = Decimal("0.00")

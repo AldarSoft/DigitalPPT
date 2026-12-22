@@ -220,6 +220,8 @@ def _send_quote_webhook(payload: dict) -> None:
 
 def _send_quote_ready_email(payload: dict) -> None:
     quote_request = _quote_context(payload)
+    if quote_request.invoice_overdue(timezone.now()) or quote_request.status == quote_request.Status.CANCELLED:
+        return
     if payload.get("audience") == "staff":
         if not settings.QUOTE_NOTIFICATION_EMAIL:
             return

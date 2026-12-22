@@ -91,6 +91,66 @@ class ActiveApiPermissionTests(APITestCase):
             "items": [{"product": self.product.id, "quantity": 1}],
         }
 
+    @override_settings(QUOTE_NOTIFICATION_EMAIL="sales@example.com", NOTIFICATIONS_ASYNC=False)
+    def test_auto_invoice_stock_and_backorder_policy(self):
+        payload = {**self.quote_payload(), "request_invoice": True}
+        with tempfile.TemporaryDirectory() as media_root, override_settings(PRIVATE_MEDIA_ROOT=media_root):
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post("/api/v1/quotes/", payload, format="json")
+            self.assertEqual(response.status_code, 201, response.data)
+            self.assertTrue(response.data["invoice_number"])
+            self.assertEqual(len(mail.outbox), 2)
+            self.assertEqual(mail.outbox[0].attachments, mail.outbox[1].attachments)
+            self.product.inventory_quantity = 0
+            self.product.save(update_fields=["inventory_quantity"])
+            manual = self.client.post("/api/v1/quotes/", payload, format="json")
+            self.assertFalse(manual.data["invoice_number"])
+            self.assertEqual(Order.objects.count(), 1)
+            self.product.allow_backorders = True
+            self.product.save(update_fields=["allow_backorders"])
+            backorder = self.client.post("/api/v1/quotes/", payload, format="json")
+            self.assertTrue(backorder.data["invoice_number"])
+            self.assertIn("Backordered", backorder.data["admin_message"])
+            self.assertEqual(Order.objects.count(), 2)
+
+    @override_settings(QUOTE_NOTIFICATION_EMAIL="sales@example.com", NOTIFICATIONS_ASYNC=False)
+    def test_invoice_retry_and_expiration(self):
+        from datetime import timedelta
+        from uuid import uuid4
+        from orders.services import InventoryReservationService
+        from quotes.services import QuoteService
+
+        payload = {**self.quote_payload(), "request_invoice": True, "submission_key": str(uuid4())}
+        with tempfile.TemporaryDirectory() as media_root, override_settings(PRIVATE_MEDIA_ROOT=media_root):
+            with self.captureOnCommitCallbacks(execute=True):
+                for _ in range(2):
+                    response = self.client.post("/api/v1/quotes/", payload, format="json")
+                    self.assertEqual(response.status_code, 201, response.data)
+            self.assertEqual(len(mail.outbox), 2)
+            conflict = self.client.post("/api/v1/quotes/", {**payload, "notes": "changed"}, format="json")
+            self.assertEqual(conflict.status_code, 400)
+            quote = QuoteRequest.objects.get()
+            order = Order.objects.get()
+            deadline = quote.invoice_expires_at
+            self.assertEqual(deadline, quote.invoiced_at + timedelta(days=30))
+            hold_end = quote.invoiced_at + timedelta(hours=72)
+            self.assertEqual(QuoteService.release_unpaid_holds(now=hold_end - timedelta(seconds=1)), 0)
+            self.assertEqual(QuoteService.expire_unpaid_invoices(now=deadline - timedelta(seconds=1)), 0)
+            self.assertEqual(InventoryReservationService.reserved_quantities(product_ids=[self.product.pk]), {self.product.pk: 1})
+            self.assertEqual(QuoteService.release_unpaid_holds(now=hold_end), 1)
+            self.assertEqual(QuoteService.release_unpaid_holds(now=hold_end), 0)
+            self.assertFalse(InventoryReservationService.reserved_quantities(product_ids=[self.product.pk]))
+            order.refresh_from_db()
+            self.assertEqual(order.status, Order.Status.PENDING)
+            self.assertFalse(quote.invoice_overdue(hold_end))
+            self.assertEqual(QuoteService.expire_unpaid_invoices(now=deadline), 1)
+            self.assertEqual(QuoteService.expire_unpaid_invoices(now=deadline), 0)
+            self.assertFalse(InventoryReservationService.reserved_quantities(product_ids=[self.product.pk]))
+            order.refresh_from_db()
+            self.assertEqual(order.status, Order.Status.CANCELLED)
+            self.product.refresh_from_db()
+            self.assertEqual(self.product.inventory_quantity, 5)
+
     def test_quote_item_suggests_configured_bulk_unit_price(self):
         self.product.bulk_minimum_quantity = 3
         self.product.bulk_unit_price = Decimal("850.00")

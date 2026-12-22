@@ -27,6 +27,9 @@ def _font_name() -> str:
 
 
 def build_invoice_pdf(*, quote_request, site_settings) -> bytes:
+    deadline = getattr(quote_request, "invoice_expires_at", None)
+    from quotes.models import QuoteRequest
+    deadline_line = f"<b>Payment deadline</b><br/>{deadline:%Y-%m-%d %H:%M %Z}<br/><br/>" if deadline else ""
     output = BytesIO()
     font = _font_name()
     styles = getSampleStyleSheet()
@@ -85,6 +88,7 @@ def build_invoice_pdf(*, quote_request, site_settings) -> bytes:
                 Paragraph(
                     f"<b>Invoice number</b><br/>{quote_request.invoice_number}<br/><br/>"
                     f"<b>Issue date</b><br/>{quote_request.invoiced_at:%Y-%m-%d}<br/><br/>"
+                f"{deadline_line}"
                     f"<b>Reference</b><br/>{quote_request.quote_number}",
                     amount,
                 ),
@@ -193,6 +197,13 @@ def build_invoice_pdf(*, quote_request, site_settings) -> bytes:
             f"Payment is confirmed through the Digital PTT customer account. "
             f"Contact {site_settings.support_email or 'support'} with questions."
         )
+    if deadline:
+        hold_until = quote_request.invoiced_at + QuoteRequest.STOCK_HOLD
+        story.append(Paragraph(
+            f"Available stock is held until {hold_until:%Y-%m-%d %H:%M %Z}. "
+            "After that, availability is checked again when payment is confirmed.",
+            small,
+        ))
     story.append(Paragraph(closing_copy, small))
     document.build(story)
     return output.getvalue()

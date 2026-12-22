@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
 from django.conf import settings
 from django.db import models
 
@@ -8,6 +10,8 @@ from common.storage import private_media_storage
 
 
 class QuoteRequest(TimeStampedModel):
+    STOCK_HOLD = timedelta(hours=72)
+
     class Status(models.TextChoices):
         NEW = "new", "New"
         REVIEWING = "reviewing", "Reviewing"
@@ -59,6 +63,18 @@ class QuoteRequest(TimeStampedModel):
         blank=True,
     )
     invoiced_at = models.DateTimeField(null=True, blank=True)
+    invoice_expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    submission_key = models.UUIDField(null=True, blank=True, unique=True)
+    submission_hash = models.CharField(max_length=64, blank=True)
+
+    def invoice_overdue(self, now):
+        return self.invoice_expires_at is not None and self.invoice_expires_at <= now
+    invoice_expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    submission_key = models.UUIDField(null=True, blank=True, unique=True)
+    submission_hash = models.CharField(max_length=64, blank=True)
+
+    def invoice_overdue(self, now):
+        return self.invoice_expires_at is not None and self.invoice_expires_at <= now
 
     class Meta:
         ordering = ("-created_at", "-id")

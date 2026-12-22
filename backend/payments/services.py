@@ -182,6 +182,8 @@ class PaymentService:
         if not locked_order.quote_request_id:
             raise ValidationError({"order": "Manual bank confirmation is available for quote invoices only."})
         quote_request = locked_order.quote_request
+        if quote_request.invoice_overdue(timezone.now()):
+            raise ValidationError({"order": "This invoice has expired."})
         if quote_request.status not in {
             quote_request.Status.INVOICE_SENT,
             quote_request.Status.AWAITING_PAYMENT,
@@ -359,6 +361,9 @@ class PaymentService:
         )
         if not PaymentService.can_pay_order(user=user, order=locked_order):
             raise ValidationError({"order_number": "This order is not available."})
+        invoice = locked_order.quote_request
+        if invoice and invoice.invoice_overdue(timezone.now()):
+            raise ValidationError({"order_number": "This invoice has expired."})
         if locked_order.status != Order.Status.PENDING:
             raise ValidationError({"order_number": "Only pending orders can be paid."})
         if locked_order.total <= 0:
@@ -398,6 +403,9 @@ class PaymentService:
             ])
 
         site_settings = SiteSetting.get_solo()
+        deadline = timezone.now() + timedelta(minutes=settings.PAYMENT_SESSION_TTL_MINUTES)
+        if invoice and invoice.invoice_expires_at:
+            deadline = min(deadline, invoice.invoice_expires_at)
         attempt = PaymentAttempt.objects.create(
             order=locked_order,
             provider=provider,
@@ -406,7 +414,7 @@ class PaymentService:
             status=PaymentAttempt.Status.PENDING,
             is_test=provider.test_mode,
             idempotency_key=idempotency_key,
-            expires_at=timezone.now() + timedelta(minutes=settings.PAYMENT_SESSION_TTL_MINUTES),
+            expires_at=deadline,
             metadata={"source": "storefront", "billing": billing},
             created_by=user,
         )
@@ -672,6 +680,11 @@ class PaymentService:
             )
 
         locked_order = Order.objects.select_for_update().get(pk=locked.order_id)
+        if locked_order.quote_request_id and locked_order.quote_request.invoice_overdue(timezone.now()):
+            return PaymentService.mark_pending_terminal(
+                attempt=locked, terminal_status=PaymentAttempt.Status.EXPIRED,
+                external_reference=external_reference, reason="Invoice expired; check payment with finance.",
+            )
         another_success = PaymentAttempt.objects.filter(
             order=locked_order,
             status=PaymentAttempt.Status.SUCCEEDED,
