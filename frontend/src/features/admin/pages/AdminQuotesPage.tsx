@@ -1,3 +1,4 @@
+import { useInvoiceExpired } from '../../../lib/useInvoiceExpired'
 import { useEffect, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, BadgeCheck, Ban, ChevronDown, ChevronUp, Clock3, CreditCard, Download, FilePenLine, FileText, MessageSquare, Search, Send, X } from 'lucide-react'
@@ -87,6 +88,7 @@ export function AdminQuotesPage() {
   const quotes = quotesQuery.data ? unwrap(quotesQuery.data) : []
   const quoteTotal = quotesQuery.data && !Array.isArray(quotesQuery.data) ? quotesQuery.data.count : quotes.length
   const selected = linkedQuoteQuery.data ?? selectedQuote ?? null
+  const expired = useInvoiceExpired(selected?.invoice_expires_at)
   useEffect(() => {
     const messageList = messagesRef.current
     if (messageList) messageList.scrollTop = messageList.scrollHeight
@@ -253,7 +255,6 @@ export function AdminQuotesPage() {
   const canConfirmBankPayments = staffPermissions.includes('confirm_bank_payments')
   const invoiceSent = Boolean(selected?.invoiced_at && selected.quoted_total)
   const invoiceEditableStatuses: QuoteRequest['status'][] = ['quote_approved', 'invoice_sent', 'awaiting_payment', 'payment_rejected']
-  const expired = Boolean(selected?.invoice_expires_at && new Date(selected.invoice_expires_at).getTime() <= Date.now())
   const canEditInvoice = Boolean(!expired && canManageQuotes && selected && invoiceEditableStatuses.includes(selected.status) && (!selected.order_status || selected.order_status === 'pending'))
   const canSendInvoice = Boolean(canEditInvoice)
   const invoiceFormOpen = Boolean(canEditInvoice && (!invoiceSent || revisingInvoice))

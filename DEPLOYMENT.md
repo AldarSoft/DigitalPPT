@@ -159,9 +159,9 @@ sudo -u deploy /srv/digitalptt/deploy/scripts/backup-postgresql.sh
 Copy each completed dump and `/var/lib/digitalptt/private_media` to storage
 outside this Droplet. A local backup alone does not protect against Droplet loss.
 
-The payment reconciliation units are installed but do not need to be enabled
-while customer-facing payment providers are disabled. Enable the timer when a
-live provider and its reconciliation adapter are configured:
+Keep payment reconciliation enabled even for manual bank payments. It releases
+unpaid stock reservations after 72 hours and expires unpaid invoices after 30 days.
+The deploy script enables this timer; to enable it manually:
 
 ```bash
 sudo systemctl enable --now payment-reconciliation.timer

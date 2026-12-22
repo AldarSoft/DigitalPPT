@@ -1,3 +1,4 @@
+import { useInvoiceExpired } from '../../../lib/useInvoiceExpired'
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CreditCard, Download, FileText, MessageSquare, Package, Send, X } from 'lucide-react'
@@ -136,7 +137,8 @@ function ClientQuoteDetails({ initialQuote, paymentsEnabled, bankTransferEnabled
   const invoiceSent = Boolean(quote.invoiced_at && quote.quoted_total)
   const canDiscussQuote = ['reviewing', 'quote_approved', 'invoice_sent', 'awaiting_payment', 'payment_rejected'].includes(quote.status)
   const deadline = quote.invoice_expires_at ? new Date(quote.invoice_expires_at) : null
-  const invoiceAwaitingPayment = (!deadline || deadline.getTime() > Date.now()) && ['invoice_sent', 'awaiting_payment', 'payment_rejected'].includes(quote.status)
+  const expired = useInvoiceExpired(quote.invoice_expires_at)
+  const invoiceAwaitingPayment = !expired && ['invoice_sent', 'awaiting_payment', 'payment_rejected'].includes(quote.status)
   return (<>
     <div className={tw('record-summary')}>
       <div><span>Status</span><strong className={tw(`status status-${quoteStatusKey(quote.status, quote.order_status)}`)}>{quoteStatusLabel(quote.status, quote.order_status)}</strong></div>
